@@ -633,6 +633,38 @@ function renderConfirming(){
     </div>`;
 }
 
+// ── Language hand-off ───────────────────────────────────────────────────────
+// The stored record remembers which language the assessment was taken in, and
+// /results returns it. Everything the engine writes already follows THAT. What
+// does not are this page's own fixed labels — domain names, burden bands, the
+// SMART headings — and, most importantly, the crisis notice. Those are baked
+// into whichever HTML file was opened. So a Spanish taker who reaches the
+// English page gets Spanish narrative wrapped in English furniture, and a
+// self-harm notice in a language she may not read. Rather than trust every
+// link in Kajabi to be right forever, the page checks and hands off to its
+// sibling, which is same-origin, so the hop is a plain navigation inside the
+// iframe and the Kajabi page around it never moves.
+//
+// The email rides in sessionStorage rather than the query string: it survives
+// a same-origin hop just as well and keeps the address out of browser history
+// and request logs. sessionStorage also doubles as the loop guard. Inside a
+// third-party iframe it can throw; then no hop happens, but resultsLang()
+// still steers the AI-written sections off the record, so the narrative, the
+// goals and the ND analysis come back in the right language either way.
+function resultsLang(){ return window._WAAM_LANG || KAJABI.LANGUAGE }
+function langHop(lang,email){
+  if(lang===KAJABI.LANGUAGE)return false;
+  try{
+    if(sessionStorage.getItem("waam_hop")==="1")return false;
+    sessionStorage.setItem("waam_hop","1");
+    sessionStorage.setItem("waam_hop_email",email);
+  }catch(_){ return false }
+  const u=new URL(location.href);
+  u.pathname = lang==="es" ? "/es" : "/";
+  location.replace(u.toString());
+  return true;
+}
+
 async function fetchResults(){
   const el=document.getElementById("retrieveEmail");
   const e=(el?el.value:leadEmail||"").trim();
@@ -651,7 +683,13 @@ async function fetchResults(){
     for(;;){
       const res=await fetch(WORKER_URL+"/results",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({email:e,tier:MODE})});
-      if(res.ok){renderResults(await res.json());return}
+      if(res.ok){
+        const data=await res.json();
+        // Wrong-language page: hop before painting anything, so she never sees
+        // the English furniture flash up first.
+        if(langHop(data.lang==="es"?"es":"en",e))return;
+        renderResults(data);return;
+      }
       const j=await res.json().catch(()=>({}));
       if(res.status===404)throw new Error("No encontramos una evaluación con ese correo. Revise si hay un error de escritura, o use la dirección que ingresó al terminar las preguntas.");
       if(res.status===402){
@@ -747,6 +785,10 @@ function startCreditClock(iso){
 function renderResults(data){
   const R=data.R, route=data.route, analysis=data.analysis;
   window._WAAM_R=R; window._WAAM_DATA=data;
+  window._WAAM_LANG=(data.lang==="es"?"es":"en");
+  // Right language, results on screen: release the guard so a later
+  // retrieval of a different email on this page can hop if it needs to.
+  try{sessionStorage.removeItem("waam_hop")}catch(_){ }
   try{localStorage.setItem("waam_baseline",JSON.stringify({pct:R.pct,wws:R.wws,date:new Date().toISOString().slice(0,10)}))}catch(e){}
   // Kajabi form POST (tier + track tagging) — fire-and-forget, never blocks results
   try{
@@ -889,7 +931,7 @@ async function generateSmartGoals(R){
   card.scrollIntoView({behavior:"smooth",block:"nearest"});
   try{
     const res=await fetch(WORKER_URL+"/goals",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({lang:KAJABI.LANGUAGE,pct:R.pct,ctx:(window._WAAM_DATA&&window._WAAM_DATA.ctx)||{}})});
+      body:JSON.stringify({lang:resultsLang(),pct:R.pct,ctx:(window._WAAM_DATA&&window._WAAM_DATA.ctx)||{}})});
     if(!res.ok){const err=await res.json().catch(()=>({}));throw new Error(err.error||("Engine error: "+res.status))}
     const {goals}=await res.json();
     renderGoals(goals);
@@ -1191,7 +1233,7 @@ async function generateNDAnalysis(nd){
   const R=window._WAAM_R||{pct:{},wws:"n/a"};
   try{
     const res=await fetch(WORKER_URL+"/nd",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({lang:"es",nd,pct:R.pct,wws:R.wws})});
+      body:JSON.stringify({lang:resultsLang(),nd,pct:R.pct,wws:R.wws})});
     if(!res.ok){const err=await res.json().catch(()=>({}));throw new Error(err.error||("Engine error: "+res.status))}
     const {analysis}=await res.json();
     document.getElementById("ndLoading").style.display="none";
@@ -1206,7 +1248,17 @@ async function generateNDAnalysis(nd){
   }
 }
 
-if(MODE){ renderRetrieve(); } else { render(); }
+if(MODE){
+  renderRetrieve();
+  // Arrived from the sibling-language page: the email came with us, so open the
+  // results instead of asking her to type it a second time.
+  let hopped=""; try{ hopped=sessionStorage.getItem("waam_hop_email")||"" }catch(_){ }
+  if(hopped){
+    try{ sessionStorage.removeItem("waam_hop_email") }catch(_){ }
+    const el=document.getElementById("retrieveEmail");
+    if(el){ el.value=hopped; fetchResults(); }
+  }
+} else { render(); }
 </script>
 </body>
 </html>
